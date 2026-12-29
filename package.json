@@ -1,0 +1,43 @@
+{
+  "name": "flagcore-sdk",
+  "version": "0.4.0",
+  "type": "module",
+  "description": "FlagCore SDK for server-side JavaScript and TypeScript apps",
+  "keywords": [
+    "feature-flags",
+    "feature-toggles",
+    "rollout",
+    "kill-switch"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Nasreen198/flagcore-sdk.git"
+  },
+  "homepage": "https://github.com/Nasreen198/flagcore-sdk#readme",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsdown",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "tsdown": "0.23.11",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}
