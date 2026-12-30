@@ -5,8 +5,11 @@ import { MAX_AGE, REFRESH_INTERVAL, withinLimits } from "./limits";
 import { createMissingFlags } from "./missing-flags";
 import { now, since, type Moment } from "./moment";
 import { isKeyRejection, readConfiguration } from "./read-reply";
-import { createTestScript } from "./test-script";
+import { isOn, setting } from "./settings";
+import { createTestScript, inHeader, testSettings } from "./test-script";
 import type { FlagCoreClient, FlagCoreError, FlagCoreErrorCode, FlagCoreOptions } from "./types";
+import { createUserList } from "./user-list";
+import { addToAnswer, currentVisit, TEST_HEADER, watchVisits } from "./visits";
 
 export type { FlagCoreClient, FlagCoreError, FlagCoreErrorCode, FlagCoreOptions, UserId } from "./types";
 export type { FlagConfiguration, JsonFlagValue } from "./evaluator";
@@ -37,7 +40,7 @@ function findOptionProblem(sdkKey: unknown, address: string | null): string | nu
  */
 export function createFlagCoreClient(options: FlagCoreOptions): FlagCoreClient {
   // Plain JavaScript can leave the options out.
-  const { sdkKey, baseUrl, refreshIntervalMs, maxStaleMs, onError } = options ?? ({} as FlagCoreOptions);
+  const { sdkKey, baseUrl, refreshIntervalMs, maxStaleMs, onError, liveLog = isOn("FLAGCORE_LIVE_LOG"), shareUserIds = isOn("FLAGCORE_USER_IDS") } = options ?? ({} as FlagCoreOptions);
   const address = apiAddress(baseUrl);
   const optionProblem = findOptionProblem(sdkKey, address);
   const refresh = withinLimits("refreshIntervalMs", refreshIntervalMs, REFRESH_INTERVAL);
@@ -60,6 +63,8 @@ export function createFlagCoreClient(options: FlagCoreOptions): FlagCoreClient {
   const reportedProblems = new Set<FlagCoreErrorCode>();
   const reportedFlags = new Set<string>();
   const tellMissing = createMissingFlags(address, sdkKey);
+  const userList = shareUserIds && address && !optionProblem ? createUserList(address, sdkKey!) : undefined;
+  if (liveLog) watchVisits();
 
   function report(error: FlagCoreError) {
     try {
@@ -193,18 +198,43 @@ export function createFlagCoreClient(options: FlagCoreOptions): FlagCoreClient {
     }
   }
 
+  const settingsFor = ({ test, flags }: EnvironmentConfiguration, userId: string, asked?: ReadonlySet<string>) => (address && test ? testSettings(address, test, flags, userId, asked) : null);
+
+  /** The live log by itself: the answer to a test user's request gets what their browser needs. */
+  function follow(flagKey: string, userId: string | null, configuration: EnvironmentConfiguration) {
+    const visit = liveLog ? currentVisit() : undefined;
+    if (!visit || userId === null) return;
+    // A page about several users isn't the page of one of them.
+    visit.userId = visit.userId === undefined || visit.userId === userId ? userId : null;
+    visit.asked.add(flagKey);
+    if (visit.followed || !configuration.test?.userIds.includes(userId)) return;
+    visit.followed = true;
+    // Only when the answer starts is it known which flags the application asked for.
+    const settings = () => (visit.userId && !visit.byHand && !closed ? settingsFor(configuration, visit.userId, visit.asked) : null);
+    addToAnswer(visit, {
+      script: (nonce) => createTestScript(settings(), nonce),
+      header: () => inHeader(settings()),
+      onPolicy: (policy) => {
+        const { origin } = new URL(address!);
+        if (!policy.includes(origin)) reportFlag("PAGE_POLICY", undefined, `Your pages have a Content Security Policy, so the live log can stay at "Pending". Allow ${origin} in script-src and connect-src.`);
+      },
+    });
+  }
+
   /** What one user gets, or the fallback. The same for every type of flag. */
-  async function read<Value>(type: FlagType, flagKey: string, userId: unknown, fallback: Value): Promise<Value> {
+  async function read<Value>(type: FlagType, flagKey: string, givenId: unknown, fallback: Value): Promise<Value> {
     // Plain JavaScript can pass on what a visitor sent. Some objects can't even be put into a message,
     // and long texts would stay in the memory, because each reported key does.
     if (typeof flagKey !== "string" || flagKey.length > MAX_KEY_LENGTH) {
       reportFlag("INVALID_ARGUMENT", undefined, `The flag key must be text with at most ${MAX_KEY_LENGTH} characters. The check returned its fallback.`);
       return fallback;
     }
-    const user = normalizeUserId(userId);
+    const user = normalizeUserId(givenId);
     if (!user.valid) {
-      reportFlag("INVALID_ARGUMENT", flagKey, "The user ID must be text or a whole number. It was treated as no user.");
+      reportFlag("INVALID_ARGUMENT", flagKey, "The user ID must be text, a whole number or an ID of MongoDB. It was treated as no user.");
     }
+    const userId = user.valid ? user.userId : null;
+    if (userId !== null && !closed) userList?.add(userId);
     await upToDate();
     const configuration = usable();
     if (!configuration) return fallback;
@@ -220,7 +250,8 @@ export function createFlagCoreClient(options: FlagCoreOptions): FlagCoreClient {
       reportFlag("TYPE_MISMATCH", flagKey, `"${flagKey}" is a ${flag.type} flag. ${METHODS[type]} is for ${type} flags.`);
       return fallback;
     }
-    const { value } = evaluateFlag(flagKey, flag, user.valid ? user.userId : null);
+    follow(flagKey, userId, configuration);
+    const { value } = evaluateFlag(flagKey, flag, userId);
     // Loading checked that the values fit the type of the flag. JSON is copied: if the app
     // changes what it got, the saved settings and other users must not change with it.
     return (type === "json" ? structuredClone(value) : value) as Value;
@@ -236,16 +267,45 @@ export function createFlagCoreClient(options: FlagCoreOptions): FlagCoreClient {
     getNumber: (flagKey, userId, fallback) => read("number", flagKey, userId, fallback),
     getJson: (flagKey, userId, fallback) => read("json", flagKey, userId, fallback),
     async testScript(userId, options) {
+      const visit = currentVisit();
+      if (visit) visit.byHand = true;
       const user = normalizeUserId(userId);
       if (!user.valid || user.userId === null) return "";
       await upToDate();
       const configuration = usable();
-      if (!address || !configuration?.test) return "";
-      return createTestScript(address, configuration.test, configuration.flags, user.userId, options?.nonce);
+      return configuration ? createTestScript(settingsFor(configuration, user.userId), options?.nonce) : "";
+    },
+    async testHeaders(userId, flagKeys) {
+      const user = normalizeUserId(userId);
+      if (!user.valid || user.userId === null) return {};
+      await upToDate();
+      const configuration = usable();
+      const header = configuration ? inHeader(settingsFor(configuration, user.userId, new Set(flagKeys))) : "";
+      const headers: Record<string, string> = {};
+      return header ? { [TEST_HEADER]: header, "access-control-expose-headers": TEST_HEADER } : headers;
     },
     close() {
       closed = true;
       clearTimeout(timer);
+      userList?.close();
     },
   };
 }
+
+let own: FlagCoreClient | undefined;
+/** Made at the first check, because many applications read their settings after their imports. */
+const client = () => (own ??= createFlagCoreClient({ sdkKey: setting("FLAGCORE_SDK_KEY"), baseUrl: setting("FLAGCORE_BASE_URL") }));
+// The first page shouldn't miss it.
+if (isOn("FLAGCORE_LIVE_LOG")) watchVisits();
+
+/** The client of your application, ready to use. It takes the settings that the setup saved. */
+export const flags: FlagCoreClient = {
+  ready: () => client().ready(),
+  isEnabled: (...check) => client().isEnabled(...check),
+  getString: (...check) => client().getString(...check),
+  getNumber: (...check) => client().getNumber(...check),
+  getJson: (...check) => client().getJson(...check),
+  testScript: (...page) => client().testScript(...page),
+  testHeaders: (...answer) => client().testHeaders(...answer),
+  close: () => own?.close(),
+};

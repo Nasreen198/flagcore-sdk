@@ -19,13 +19,19 @@ describe("normalizeUserId", () => {
   it("turns a whole number into text", () => {
     expect(normalizeUserId(42)).toEqual({ valid: true, userId: "42" });
     expect(normalizeUserId(0)).toEqual({ valid: true, userId: "0" });
+    // Too large for a normal number, as in some databases.
+    expect(normalizeUserId(9_007_199_254_740_993n)).toEqual({ valid: true, userId: "9007199254740993" });
+  });
+
+  it("turns an ID of MongoDB into its text", () => {
+    expect(normalizeUserId({ toHexString: () => "65a1b2c3d4e5f60718293a4b" })).toEqual({ valid: true, userId: "65a1b2c3d4e5f60718293a4b" });
   });
 
   it("keeps text exactly as it is", () => {
     expect(normalizeUserId(" User-1 ")).toEqual({ valid: true, userId: " User-1 " });
   });
 
-  it.each([[1.5], [Number.NaN], [true], [{}], [[]]])("refuses %j", (value) => {
+  it.each([[1.5], [Number.NaN], [2 ** 53], [true], [{}], [[]], [{ toHexString: () => "me" }], [{ toHexString: 1 }]])("refuses %j", (value) => {
     expect(normalizeUserId(value)).toEqual({ valid: false });
   });
 });

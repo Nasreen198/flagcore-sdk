@@ -3,18 +3,18 @@
 Reads feature flags and settings from FlagCore in a JavaScript or TypeScript application. It has no dependencies.
 
 - For **servers** with Node.js 22.12 or newer. Never use it in browser code: everyone could read the key.
-- It downloads the settings of one environment and answers from memory. The IDs of your users never leave your application, except for the [test users](#test-a-feature-with-a-few-users) that you entered in FlagCore yourself.
+- It downloads the settings of one environment and answers from memory. The IDs of your users never leave your application, unless [you allow it](#your-user-ids-in-flagcore), and except for the [test users](#test-a-feature-with-a-few-users) that you entered in FlagCore yourself.
 
 ## Install
 
-You need the address of a FlagCore and an SDK key from its page SDK & Keys. This repository holds only the SDK.
+**Before you start:** sign in at [flagcore-app.vercel.app](https://flagcore-app.vercel.app), create a project, and copy its SDK key for Development. This repository contains only the SDK. FlagCore's website is a separate project.
 
-**1. Install it.** The easiest way is the line on the page SDK & Keys of your FlagCore. It installs the SDK and saves your settings.
+**1. Install it.** The easiest way is the line on FlagCore's page SDK & Keys. It asks a few questions, installs the SDK and saves your settings.
 
 By hand, in the folder of your server:
 
 ```shell
-npm install https://github.com/Nasreen198/flagcore-sdk/releases/download/v0.4.0/flagcore-sdk-0.4.0.tgz
+npm install https://github.com/Nasreen198/flagcore-sdk/releases/download/v0.5.0/flagcore-sdk-0.5.0.tgz
 ```
 
 In a new folder, run `npm init -y` first. pnpm, Yarn and Bun can add the same address.
@@ -23,21 +23,19 @@ Then create a file `.env`, and never commit it:
 
 ```text
 FLAGCORE_SDK_KEY=<paste your key>
-FLAGCORE_BASE_URL=<the address of your FlagCore>
+FLAGCORE_BASE_URL=https://flagcore-app.vercel.app
+FLAGCORE_LIVE_LOG=on
+FLAGCORE_USER_IDS=on
 ```
+
+The last two are optional: the [live log](#test-a-feature-with-a-few-users) of the Evaluation Lab, and [your user IDs](#your-user-ids-in-flagcore) in FlagCore. Leave a line out, and the SDK doesn't do it.
 
 FlagCore shows a key once, when it is created. The key alone decides which environment you get.
 
 **2. Save this as `app.mjs`:**
 
 ```js
-import { createFlagCoreClient } from "flagcore-sdk";
-
-// One client for the whole application.
-const flags = createFlagCoreClient({
-  sdkKey: process.env.FLAGCORE_SDK_KEY,
-  baseUrl: process.env.FLAGCORE_BASE_URL,
-});
+import { flags } from "flagcore-sdk";
 
 const userId = "user-1"; // Your ID of the signed-in user, or null.
 
@@ -48,18 +46,20 @@ const theme = await flags.getJson("checkout-theme", userId, { mode: "light" });
 
 console.log({ enabled, banner, limit, theme });
 
-flags.close(); // Only because this program ends here. A server keeps its client.
+flags.close(); // Only because this program ends here. A server never needs it.
 ```
 
 **3. Start it:**
 
 ```shell
-node --env-file=.env app.mjs
+node app.mjs
 ```
 
 If FlagCore doesn't have these four flags yet, you see the fallbacks and four warnings. Create a flag, switch it on in the environment of your key, and start it again.
 
-**In your own files:** `import` works in `.mjs` files, and in `.js` files if your `package.json` has `"type": "module"`. In older projects, use `const { createFlagCoreClient } = require("flagcore-sdk")`.
+**In your own files:** `import` works in `.mjs` files, and in `.js` files if your `package.json` has `"type": "module"`. In older projects, use `const { flags } = require("flagcore-sdk")`.
+
+**On your host,** such as Render or Railway, set the same four settings from your `.env` as environment variables.
 
 **TypeScript:** the types of the SDK are included. Save the example as `app.mts`, run `npm install --save-dev typescript @types/node`, and create a `tsconfig.json`:
 
@@ -67,7 +67,7 @@ If FlagCore doesn't have these four flags yet, you see the fallbacks and four wa
 { "compilerOptions": { "module": "nodenext", "types": ["node"], "strict": true, "noEmit": true } }
 ```
 
-Then `npx tsc` checks your code. Node.js 22.18 or newer starts the file directly: `node --env-file=.env app.mts`.
+Then `npx tsc` checks your code. Node.js 22.18 or newer starts the file directly: `node app.mts`.
 
 ## Ask for a flag
 
@@ -98,28 +98,57 @@ Write the check first. FlagCore finds the flag by itself:
 
 ## Test a feature with a few users
 
-In the Evaluation Lab you choose a flag and some users, such as a group of beta testers, and switch the test on. Within 15 seconds, these users have the feature, and nobody else. To see in the live log how it goes, your page needs two things:
+In the Evaluation Lab you choose a flag and some users, such as a group of beta testers, and switch the test on. Within 15 seconds, these users have the feature, and nobody else. The live log shows how it goes. If you allowed it during the setup, you add nothing to your code: when your server asks for a tested flag for a test user, the SDK puts a small script into that one answer. Nobody else's answer is changed.
 
-**1. One line in its `<head>`:**
+- While a test user has the feature on their page, errors are noticed: in the console, crashes, failed requests, and requests without an answer for 30 seconds. Then a small popup asks what happened. Without an error, it asks once after 20 seconds.
+- **What is sent to FlagCore, for test users only:** the user ID that you entered in FlagCore, the path of the page without anything after "?", the first 300 characters of an error, and the answer.
+- The page never gets your SDK key. It gets a pass that is good for this user in this test, and that ends with the test.
+- **With a Content Security Policy,** allow the address of your FlagCore in `script-src` and `connect-src`. FlagCore never changes such a rule by itself. If your policy has a nonce, the SDK uses it.
+- **Which features are on a page?** The ones that your server asked for while it made the answer. So ask for a flag only where you use it. A feature that appears later, without the server, can be marked: `<section data-flag="new-menu">...</section>`.
+- This works with every server that uses the HTTP server of Node.js. It is tested with Node.js itself, Express, Fastify and Koa.
+
+**By hand.** Two cases need one line of code:
+
+If your server builds pages in a way that the SDK can't follow, leave `FLAGCORE_LIVE_LOG` out and put this text into the `<head>` yourself. It is empty for everyone who isn't in a running test:
 
 ```js
 const testScript = await flags.testScript(userId);
 const page = `<head>${testScript}</head>`;
 ```
 
-It is an empty text for everyone who isn't in a running test, so it can always stay there.
+If your server is an edge function, for example in Deno, add these headers to the answer for your website. They are empty for everyone who isn't in a running test:
 
-**2. The key of the flag at each feature:**
-
-```html
-<section data-flag="new-menu">...</section>
+```js
+const headers = await flags.testHeaders(userId, ["new-menu"]);
 ```
 
-- While a test user has the feature on their page, errors are noticed: in the console, crashes, failed requests, and requests without an answer for 30 seconds. Then a small popup asks what happened. Without an error, it asks once after 20 seconds.
-- **What is sent to FlagCore, for test users only:** the user ID that you entered in FlagCore, the path of the page without anything after "?", the first 300 characters of an error, and the answer.
-- The page never gets your SDK key. It gets a pass that is good for this user in this test, and that ends with the test.
-- With a Content Security Policy, call `testScript(userId, { nonce })` and allow the address of your FlagCore in `script-src` and `connect-src`.
-- In React or Next.js, put the feature's element inside `<div data-flag="...">`, and add the text of `testScript` on the server.
+## Your user IDs in FlagCore
+
+If you allow it, the Evaluation Lab lists the users of your application, and you pick your test users there.
+
+- **Only the ID is sent,** exactly as you pass it to a check. FlagCore gets no name, no page and no answer.
+- **Any kind of ID works:** text, such as `user-1`, a UUID or `auth0|5f7c`, whole numbers, and the IDs of MongoDB. Up to 256 characters.
+- **Say "no" if your IDs are email addresses** or something else that tells who a person is.
+- FlagCore keeps the newest 1,000 users of each environment, and deletes an ID 30 days after the last visit. They all go when you delete the project.
+- The SDK collects new users for 10 seconds and sends them together. No check waits for it, and nothing in your application changes when it fails.
+- To stop, set `FLAGCORE_USER_IDS=off` or run the setup line again, then restart your application.
+
+## Your own client
+
+`flags` is a client that is ready to use. It reads its settings from the environment of your application, or from the file `.env` in the folder where it was started. For your own settings, create one client for the whole application:
+
+```js
+import { createFlagCoreClient } from "flagcore-sdk";
+
+export const flags = createFlagCoreClient({
+  sdkKey: process.env.FLAGCORE_SDK_KEY,
+  baseUrl: process.env.FLAGCORE_BASE_URL,
+  liveLog: true,
+  shareUserIds: false,
+});
+```
+
+Without `liveLog` and `shareUserIds`, your answers from the setup count.
 
 ## How often it asks, and how long it keeps the settings
 
@@ -169,7 +198,8 @@ The SDK reports a problem once, not with every check. The code says what to do:
 | `NETWORK`, `TIMEOUT` | FlagCore can't be reached, or takes longer than 3 seconds | Is FlagCore running? Is `FLAGCORE_BASE_URL` right? The SDK tries again by itself |
 | `SERVER`, `INVALID_RESPONSE` | Something answered, but not with settings | Often a wrong `FLAGCORE_BASE_URL`. The SDK tries again by itself |
 | `CONFIG_EXPIRED` | FlagCore was away for longer than `maxStaleMs` | The fallbacks are used until it answers |
-| `INVALID_OPTION` | A setting is missing or isn't allowed | The message names it. Was your `.env` loaded? |
+| `INVALID_OPTION` | A setting is missing or isn't allowed | The message names it. Is your `.env` in the folder where you start the application? |
+| `PAGE_POLICY` | A Content Security Policy keeps the live log out of your pages | Allow the address that the message names |
 | `INVALID_ARGUMENT` | The user ID or the flag key isn't text, or the flag key is too long | Correct the call |
 
 ## Good to know

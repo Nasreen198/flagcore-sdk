@@ -1,8 +1,8 @@
 /**
- * Your own ID of the signed-in user. Without one, leave it out or pass null. It never leaves your app, except for
- * users whose ID you entered in FlagCore for a test in the Evaluation Lab, and only while that test runs.
+ * Your own ID of the signed-in user: any text, a whole number, or an ID of MongoDB. Without one, leave it out or pass null. It never leaves your app, except when you
+ * allow it with `shareUserIds`, and for the users of a running test in the Evaluation Lab.
  */
-export type UserId = string | null | undefined;
+export type UserId = string | number | bigint | { toHexString(): string } | null | undefined;
 
 export type FlagCoreErrorCode =
   | "NETWORK"
@@ -14,7 +14,8 @@ export type FlagCoreErrorCode =
   | "FLAG_NOT_FOUND"
   | "TYPE_MISMATCH"
   | "INVALID_OPTION"
-  | "INVALID_ARGUMENT";
+  | "INVALID_ARGUMENT"
+  | "PAGE_POLICY";
 
 export interface FlagCoreError {
   readonly code: FlagCoreErrorCode;
@@ -39,6 +40,16 @@ export interface FlagCoreOptions {
    */
   maxStaleMs?: number;
   onError?: (error: FlagCoreError) => void;
+  /**
+   * Adds the script for the live log of the Evaluation Lab to your pages by itself, only for the users of a running test.
+   * Without this option, FLAGCORE_LIVE_LOG=on decides. The setup asks for it.
+   */
+  liveLog?: boolean;
+  /**
+   * Shows the IDs of your users in FlagCore, so that you can pick test users from a list. Only the IDs are sent.
+   * Without this option, FLAGCORE_USER_IDS=on decides. The setup asks for it.
+   */
+  shareUserIds?: boolean;
 }
 
 /** Each check gives the user's value, or the fallback when FlagCore can't answer. Nothing here ever throws. */
@@ -57,11 +68,16 @@ export interface FlagCoreClient {
    */
   getJson<T>(flagKey: string, userId: UserId, fallback: T): Promise<T>;
   /**
-   * For the pages of your app: put the text into the <head>, as it is. It is empty, unless this user is in a running test
+   * Only needed without `liveLog`: put the text into the <head> of your page, as it is. It is empty, unless this user is in a running test
    * of the Evaluation Lab. Then the page notices errors, asks the user, and tells FlagCore. Mark each feature with
    * data-flag="its-key". With a Content Security Policy, pass the nonce of your scripts.
    */
   testScript(userId?: UserId, options?: { nonce?: string }): Promise<string>;
+  /**
+   * Only for servers that don't run on Node.js' own HTTP server, such as edge functions: headers for the answer to your
+   * website. They are empty, unless this user is in a running test. Name the flags that you checked for this answer.
+   */
+  testHeaders(userId: UserId, flagKeys: string[]): Promise<Record<string, string>>;
   /** Stops asking for changes. The last settings stay in use, up to maxStaleMs. */
   close(): void;
 }

@@ -14,6 +14,9 @@ export const LIMITS = {
   /** Users of one group, and of one test in the Evaluation Lab. */
   groupUsers: 100,
   groupsPerProject: 50,
+  /** User IDs that an application shows to its owner: the newest of each environment, and how many arrive together. */
+  seenUsers: 1_000,
+  usersPerReport: 100,
   /** What the page of a test user can send. */
   pageLength: 200,
   errorLength: 300,
